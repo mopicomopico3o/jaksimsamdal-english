@@ -710,9 +710,9 @@ function debtsFor(p){
   const last = addDays(t,-1)<endDate()?addDays(t,-1):endDate();
   for(let d=start(); d<=last; d=addDays(d,1)){
     const items=itemsFor(d); if(!items.length) continue;
-    const same=items.filter(i=>!i.dueSunday), miss=same.filter(i=>!onTime(d,p,i));
+    const same=items.filter(i=>!i.dueSunday), miss=same.filter(i=>!isChecked(d,p,i.id));
     if(same.length&&miss.length&&deadlineOf(d,same[0])<t) out.push({key:`${d}_${p}`, person:p, date:d, items:miss.map(i=>i.title)});
-    for(const i of items.filter(i=>i.dueSunday)){ const dl=deadlineOf(d,i); if(dl<t&&!onTime(d,p,i)) out.push({key:`${d}_${p}_${i.id}`, person:p, date:dl, origin:d, items:[i.title], late:true}); }
+    for(const i of items.filter(i=>i.dueSunday)){ const dl=deadlineOf(d,i); if(dl<t&&!isChecked(d,p,i.id)) out.push({key:`${d}_${p}_${i.id}`, person:p, date:dl, origin:d, items:[i.title], late:true}); }
   }
   const settled=new Set(state.fines.map(f=>f.forKey).filter(Boolean));
   return out.filter(x=>!settled.has(x.key));
@@ -879,7 +879,7 @@ function taskRow(d,i,showDate){
   const missed=!on && dl<t, future=d>t, late=!on && !missed && d<t && !i.dueSunday, lateDone=on && !onTime(d,me,i);
   const key=`${d}|${i.id}`;
   const due = i.dueSunday ? `<span class="due">${dl===t?'오늘 자정 마감':`${shortDate(dl)} 자정까지`}</span>` : '';
-  const stateTxt = missed?'<span class="missed">놓쳤어요, 지금이라도 체크할 수 있어요</span>':lateDone?'<span class="late">늦게 완료했어요</span>':late?'<span class="late">밀렸어요, 일요일까지 하면 괜찮아요</span>':(future?'<span>그날 체크할 수 있어요</span>':'');
+  const stateTxt = missed?'<span class="missed">일요일이 지났어요. 지금 하면 벌금이 사라져요</span>':lateDone?'<span class="late">늦게 완료했어요</span>':late?'<span class="late">밀렸어요, 일요일까지 하면 괜찮아요</span>':(future?'<span>그날 체크할 수 있어요</span>':'');
   const dateTxt = showDate?`<span class="dchip-s">${shortDate(d)}</span>`:'';
   const label = on?'완료 취소':'완료로 체크';
   return `<li class="task ${on?'done':''} ${anim.pop===key?'pop':''}" data-key="${key}">
@@ -1127,12 +1127,12 @@ function debtExists(key){
   const ok=debtsFor(p).some(x=>x.key===key); state.fines=saved; return ok;
 }
 function viewJar(){
-  const paid=state.fines.filter(f=>f.type!=='waived');
+  const paid=state.fines.filter(f=>(f.type!=='waived'&&f.type!=='deleted'));
   const total=paid.reduce((s,f)=>s+(+f.amount||0),0), each=Math.floor(total/2);
   const level=total?Math.max(.1,Math.min(1,total/(OPIC_FEE*2))):0;
   const by=p=>paid.filter(f=>f.person===p).reduce((s,f)=>s+(+f.amount||0),0);
   const debts=allDebts();
-  const hist=[...state.fines].sort((a,b)=>(b.paidOn||'').localeCompare(a.paidOn||'')||(b.createdAt||0)-(a.createdAt||0));
+  const hist=state.fines.filter(f=>f.type!=='deleted').sort((a,b)=>(b.paidOn||'').localeCompare(a.paidOn||'')||(b.createdAt||0)-(a.createdAt||0));
   return `<div class="stagger">
     <div class="jar-wrap">
       <div class="jar-col"><div class="chips-row"><span class="chip">the OPIc jar</span><span class="ko" style="font-size:13px;color:var(--sub)">오픽 저금통</span></div><div class="jar">${jarSVG(level)}</div></div>
@@ -1148,8 +1148,8 @@ function viewJar(){
       ${debts.length?`<ul class="rows">${debts.map(d=>`<li>
         <span class="face">${flower(PCOLOR[d.person])}</span>
         <div class="m"><div class="t">${PEOPLE[d.person].name}, ${shortDate(d.origin||d.date)}${d.late?' 녹음':''}</div><div class="s">${esc(d.items.join(', '))} 못 함</div></div>
-        <div class="acts"><button class="btn btn-sm btn-ink" data-act="pay" data-key="${d.key}" data-p="${d.person}">냈어요</button><button class="btn btn-sm btn-soft" data-act="waive" data-key="${d.key}" data-p="${d.person}">면제</button></div></li>`).join('')}</ul>
-        <p class="note">실제로 송금한 뒤 '냈어요'를 누르면 오늘 날짜로 기록돼요. 둘이 합의한 날은 '면제'로 넘겨요.</p>`
+        <div class="acts"><button class="btn btn-sm btn-ink" data-act="pay" data-key="${d.key}" data-p="${d.person}">냈어요</button><button class="btn btn-sm btn-soft" data-act="waive" data-key="${d.key}" data-p="${d.person}">면제</button><button class="btn btn-sm ${confirmDel===d.key?'btn-rasp':'btn-soft'}" data-act="del-debt" data-key="${d.key}" data-p="${d.person}">${confirmDel===d.key?'정말 삭제':'삭제'}</button></div></li>`).join('')}</ul>
+        <p class="note">밀린 일은 일요일이 지나도 해내면 벌금이 저절로 사라져요. 송금했으면 '냈어요', 둘이 합의했으면 '면제', 잘못 생긴 벌금은 '삭제'를 눌러요. 삭제한 벌금은 기록에도 남지 않아요.</p>`
       :`<div class="blank">${flower('#EFA9C9','#DE6FA1')}미납 벌금이 없어요. 이대로만 가요.</div>`}
     </section>
     <section class="ticket sheet"><span class="hole"></span>
@@ -1158,8 +1158,8 @@ function viewJar(){
         <span class="face">${flower(PCOLOR[f.person]||'#C9C2B8')}</span>
         <div class="m"><div class="t">${PEOPLE[f.person]?.name||''}${f.type==='waived'?'<span class="tag">면제</span>':''}</div><div class="s">${f.type==='waived'?'면제한 날':'낸 날'} ${f.paidOn?shortDate(f.paidOn):''}${f.memo?`, ${esc(f.memo)}`:''}</div></div>
         <span class="a num ${f.type==='waived'?'void':''}">${won(+f.amount||0)}</span>
-        <button class="btn btn-sm ${confirmDel===f.id?'btn-rasp':'btn-soft'}" data-act="del-fine" data-id="${f.id}">${confirmDel===f.id?(f.forKey&&debtExists(f.forKey)?'미납으로 되돌리기':'정말 삭제'):(f.forKey&&debtExists(f.forKey)?'되돌리기':'삭제')}</button></li>`).join('')}</ul>
-      ${confirmDel&&state.fines.find(f=>f.id===confirmDel&&f.forKey&&debtExists(f.forKey))?'<p class="note">이 기록은 미납 벌금을 처리한 기록이라, 지우면 그 벌금이 다시 미납으로 돌아가요. 잘못 누른 기록을 바로잡을 때만 쓰세요.</p>':''}`
+        <button class="btn btn-sm ${confirmDel===f.id?'btn-rasp':'btn-soft'}" data-act="del-fine" data-id="${f.id}">${confirmDel===f.id?'정말 삭제':'삭제'}</button></li>`).join('')}</ul>
+`
       :'<div class="blank">아직 기록이 없어요.</div>'}
     </section></div>`;
 }
@@ -1249,7 +1249,7 @@ document.addEventListener('click', async ev=>{
   if(a==='wk-now'){ viewWeek=null; anim.view='fade'; render(); return; }
   if((a==='pay'||a==='waive') && state.fines.some(f=>f.forKey===b.dataset.key)) return;
   if(a==='pay'||a==='waive'){
-    const before=state.fines.filter(f=>f.type!=='waived').reduce((s,f)=>s+(+f.amount||0),0);
+    const before=state.fines.filter(f=>(f.type!=='waived'&&f.type!=='deleted')).reduce((s,f)=>s+(+f.amount||0),0);
     if(a==='pay') anim.jar={from:before, fromLevel:before?Math.max(.1,Math.min(1,before/(OPIC_FEE*2))):0, person:b.dataset.p};
     anim.view='still';
     await store.addFine({person:b.dataset.p, amount:FINE, paidOn:today(), forKey:b.dataset.key, type:a==='pay'?'paid':'waived', memo:a==='waive'?'합의 면제':''});
@@ -1272,8 +1272,12 @@ document.addEventListener('click', async ev=>{
   if(a==='fine-save'){ saveFine(); return; }
   if(a==='seg'){ const f=b.closest('[data-form]'); f.querySelector('[name=person]').value=b.dataset.p; f.querySelectorAll('[data-act=seg]').forEach(x=>x.setAttribute('aria-pressed',x===b)); return; }
   if(a==='del-fine'){ anim.view='still'; if(confirmDel!==b.dataset.id){ confirmDel=b.dataset.id; render(); return; }
-    const f=state.fines.find(x=>x.id===b.dataset.id), back=f&&f.forKey&&debtExists(f.forKey);
-    confirmDel=null; await store.deleteFine(b.dataset.id); toast(back?'기록을 지우고 미납으로 되돌렸어요':'기록을 삭제했어요'); return; }
+    const f=state.fines.find(x=>x.id===b.dataset.id); confirmDel=null;
+    if(f&&f.forKey&&debtExists(f.forKey)) await store.addFine({person:f.person, amount:0, paidOn:today(), forKey:f.forKey, type:'deleted', memo:''});
+    await store.deleteFine(b.dataset.id); toast('기록을 삭제했어요'); return; }
+  if(a==='del-debt'){ anim.view='still'; if(confirmDel!==b.dataset.key){ confirmDel=b.dataset.key; render(); return; }
+    confirmDel=null; if(state.fines.some(f=>f.forKey===b.dataset.key)) return;
+    await store.addFine({person:b.dataset.p, amount:0, paidOn:today(), forKey:b.dataset.key, type:'deleted', memo:''}); toast('벌금을 삭제했어요'); return; }
   if(a==='sim-reset'){ simToday=null; viewDate=null; viewWeek=null; anim.view='fade'; render(); return; }
   if(a==='demo-reset'){ anim.view='still'; store.reset(); toast('미리보기 기록을 지웠어요'); return; }
   // ---- 루틴 편집 ----
@@ -1340,7 +1344,7 @@ async function saveFine(){
   const amount=parseInt(v('amount'),10), paidOn=v('paidOn'), person=v('person');
   if(!amount||amount<0){ toast('금액을 확인해 주세요'); return; }
   if(!paidOn){ toast('낸 날짜를 골라 주세요'); return; }
-  const before=state.fines.filter(x=>x.type!=='waived').reduce((s,x)=>s+(+x.amount||0),0);
+  const before=state.fines.filter(x=>(x.type!=='waived'&&x.type!=='deleted')).reduce((s,x)=>s+(+x.amount||0),0);
   anim.jar={from:before, fromLevel:before?Math.max(.1,Math.min(1,before/(OPIC_FEE*2))):0, person}; modal=null; anim.view='still';
   await store.addFine({person, amount, paidOn, memo:v('memo').trim(), type:'paid'});
   toast('저금통에 기록했어요', PCOLOR[person]);
