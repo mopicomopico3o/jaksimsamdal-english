@@ -651,7 +651,15 @@ async function makeFirebaseStore(onChange){
   const tick=()=>{ if(got.meta&&got.days&&got.fines){ state.ready=true; onChange(); } };
   fs.onSnapshot(metaRef, snap=>{
     if(!snap.exists()){ fs.setDoc(metaRef,{settings:DEFAULT_SETTINGS, routines:[{from:DEFAULT_SETTINGS.startDate, days:DEFAULT_ROUTINE}]}); return; }
-    const d=snap.data(); state.settings={...DEFAULT_SETTINGS,...d.settings}; state.routines=d.routines; got.meta=true; tick();
+    const d=snap.data(); state.settings={...DEFAULT_SETTINGS,...d.settings}; state.routines=d.routines;
+    const mig=state.settings.migrations||[];
+    if(!mig.includes('rest-1207')){
+      const sch=(state.settings.schedule||[]).filter(x=>x.pause<'2026-12-07');
+      sch.push({id:'rest-1207', pause:'2026-12-07', resume:'2026-12-14', chapter:5, cycle:true});
+      state.settings={...state.settings, schedule:sch, migrations:[...mig,'rest-1207']};
+      fs.setDoc(metaRef,{settings:state.settings, routines:state.routines});
+    }
+    got.meta=true; tick();
   });
   fs.onSnapshot(fs.collection(db,'jaksim_days'), snap=>{ const days={}; snap.forEach(x=>days[x.id]=x.data()); state.days=days; got.days=true; tick(); });
   fs.onSnapshot(fs.collection(db,'jaksim_fines'), snap=>{ const f=[]; snap.forEach(x=>f.push({id:x.id,...x.data()})); state.fines=f; got.fines=true; tick(); });
@@ -675,10 +683,17 @@ function schedTable(){
   if(key===_schedKey) return _schedCache;
   const adj=adjustments(), rows=[];
   for(let cw=0; cw<200; cw++){
-    const mon=addDays(start(),cw*7); let n=cw+1, by=null;
-    for(const a of adj){ if(a.pause<=mon){ if(mon<a.resume){ n=0; by=a; } else { n=a.chapter+Math.round(diffDays(mon,a.resume)/7); by=null; } } }
+    const mon=addDays(start(),cw*7); let n=cw+1, by=null, cyc=false;
+    for(const a of adj){ if(a.pause<=mon){ cyc=!!a.cycle;
+      if(mon<a.resume){ n=0; by=a; }
+      else { const k=Math.round(diffDays(mon,a.resume)/7); by=null;
+        if(a.cycle){ const q=Math.floor(k/3), r=k%3, base=a.chapter+q*2;
+          if(r<2) n=base+r; else { n=0; by={review:true, chs:[base,base+1].filter(x=>x<=12)}; } }
+        else n=a.chapter+k; } } }
+    if(n>12) break;
     rows.push({n,by});
-    if(n>=12) break;
+    if(by&&by.review&&by.chs.includes(12)) break;
+    if(n===12&&!cyc) break;
   }
   _schedKey=key; _schedCache=rows; return rows;
 }
@@ -689,6 +704,7 @@ const lastWeekday = () => addDays(endDate(),-2);
 const weekOf = d => Math.floor(diffDays(d,start())/7);
 const chapterOf = d => { const n=chapNo(weekOf(d)); return (n>=1&&n<=12)?CHAPTERS[n-1]:null; };
 const isPauseWeek = d => chapNo(weekOf(d))===0;
+const isReviewWeek = d => { const r=schedTable()[weekOf(d)]; return !!(r&&r.by&&r.by.review); };
 const pauseInfo = d => { const r=schedTable()[weekOf(d)]; return r&&r.by ? r.by : null; };
 const weekStart = w => addDays(start(), w*7);
 function routineFor(date){
@@ -911,17 +927,19 @@ function weekStrip(d){
     <button class="icon-btn" data-act="day" data-to="${next}" ${canNext?'':'disabled'} aria-label="다음 날">${I.r}</button>
   </div>`;
 }
+function reviewChs(a){ return a.chs.map(n=>`Ch.${n} ${esc(CHAPTERS[n-1].en)}`).join(', '); }
 function pauseLine(d){
   const a=pauseInfo(d); if(!a) return '쉬어가는 주예요.';
+  if(a.review) return `복습하는 주예요. ${reviewChs(a)}를 다시 보며 정리해요.`;
   const c=CHAPTERS[a.chapter-1];
   return `쉬어가는 주예요. ${shortDate(a.resume)}부터 Ch.${c.n} ${esc(c.en)}로 다시 시작해요.`;
 }
 function chapterTicket(d){
   const w=Math.max(0,Math.min(calWeeks()-1,weekOf(d)));
-  if(isPauseWeek(d)) return `<aside class="ticket chapter" aria-label="쉬는 주">${petals(w*17+3,5)}
-    <p class="wk-meta on-pink">week ${w+1}<span>/</span>pause</p>
-    <h2>rest week</h2><p class="ko">${pauseLine(d)}</p>
-    <div class="acts"><button class="btn btn-sm" data-act="open-sched">일정 조정 보기</button></div></aside>`;
+  if(isPauseWeek(d)){ const rv=isReviewWeek(d); return `<aside class="ticket chapter" aria-label="${rv?'복습 주':'쉬는 주'}">${petals(w*17+3,5)}
+    <p class="wk-meta on-pink">week ${w+1}<span>/</span>${rv?'review':'pause'}</p>
+    <h2>${rv?'review week':'rest week'}</h2><p class="ko">${pauseLine(d)}</p>
+    <div class="acts">${rv?`<a class="btn btn-sm" href="${esc(state.settings.lectureUrl)}" target="_blank" rel="noopener">${I.play}<span class="en">lectures</span></a>`:''}<button class="btn btn-sm" data-act="open-sched">일정 조정 보기</button></div></aside>`; }
   const ch=chapterOf(d)||CHAPTERS[0];
   return `<aside class="ticket chapter" aria-label="이번 주 챕터">${petals(ch.n*31,5)}
     <p class="wk-meta on-pink">week ${w+1}<span>/</span>chapter ${ch.n}</p>
@@ -960,7 +978,7 @@ function viewToday(){
     list = weekendCard(mon);
   } else {
     const items=itemsFor(d);
-    list = items.length?boardCard(d,items,'to-do', isToday?'오늘 할 일':'이날 할 일'):(isPauseWeek(d)?`<section class="ticket board"><div class="blank">${flower('#EFA9C9','#DE6FA1')}이번 주는 할 일도 벌금도 없어요. 푹 쉬어요.</div></section>`:`<section class="ticket board"><div class="blank">이날은 배정된 할 일이 없어요. week 탭에서 루틴을 바꿀 수 있어요.</div></section>`);
+    list = items.length?boardCard(d,items,'to-do', isToday?'오늘 할 일':'이날 할 일'):(isPauseWeek(d)?`<section class="ticket board"><div class="blank">${flower('#EFA9C9','#DE6FA1')}${isReviewWeek(d)?'이번 주는 새 진도 없이 지난 두 챕터를 복습해요. 정해진 할 일과 벌금은 없어요.':'이번 주는 할 일도 벌금도 없어요. 푹 쉬어요.'}</div></section>`:`<section class="ticket board"><div class="blank">이날은 배정된 할 일이 없어요. week 탭에서 루틴을 바꿀 수 있어요.</div></section>`);
   }
   return `<div class="today-grid stagger">
     <div class="t-head"><div class="dtitle ${daySlide?'xfade':''}"><div class="chips-row"><span class="chip">${tag}</span>${back}</div><h1>${title}</h1><p>${sub}</p></div>${weekStrip(d)}</div>
@@ -1025,14 +1043,14 @@ function viewWeekBoard(){
     const canDrop = E && E.sel && E.sel.k!=k;
     return `<section class="ticket col ${isT&&!E?'today':''} ${canDrop?'can-drop':''}" data-col="${k}" ${canDrop?`data-act="ed-drop" data-k="${k}"`:(E?'':`data-act="goto-day" data-to="${d}"`)} style="${E?'':'cursor:pointer'}"><span class="hole"></span>
       <div class="col-head" ${E?'':`role="button" tabindex="0" aria-label="${krDateDow(d)} 보기"`}><span><span class="en">${DAYS_EN[k]}</span>${isT&&!E?'<span class="tday">today</span>':''}</span><small>${md(d)}</small></div>
-      <div class="chips">${chips||(E?'':`<div class="col-empty">${paused?'쉬는 주':'쉬는 날'}</div>`)}</div>
+      <div class="chips">${chips||(E?'':`<div class="col-empty">${paused?(isReviewWeek(ws)?'복습 주':'쉬는 주'):'쉬는 날'}</div>`)}</div>
       ${E?`<button class="add-chip" data-act="ed-add" data-k="${k}">+ add</button>`:''}
     </section>`;
   }).join('');
   const head = E ? `<div class="week-head"><div class="mid"><div class="chips-row"><span class="chip">edit routine</span></div><h1>weekly routine</h1><p>할 일을 눌러 고르고, 옮길 요일 칸을 누르거나 끌어다 놓으세요.</p></div></div>`
     : `<div class="week-head">
       <button class="icon-btn" data-act="wk" data-d="-1" ${w<=0?'disabled':''} aria-label="이전 주">${I.l}</button>
-      <div class="mid">${paused?`<p class="wk-meta">week ${w+1}<span>/</span>pause${w===weekOf(t)?'<span>/</span>this week':''}</p><h1>rest week</h1><p>${md(ws)} ~ ${md(addDays(ws,4))}. ${pauseLine(ws)}</p>`
+      <div class="mid">${paused?`<p class="wk-meta">week ${w+1}<span>/</span>${isReviewWeek(ws)?'review':'pause'}${w===weekOf(t)?'<span>/</span>this week':''}</p><h1>${isReviewWeek(ws)?'review week':'rest week'}</h1><p>${md(ws)} ~ ${md(addDays(ws,4))}. ${pauseLine(ws)}</p>`
         :`<p class="wk-meta">week ${w+1}<span>/</span>chapter ${ch.n}${w===weekOf(t)?'<span>/</span>this week':''}</p><h1>${esc(ch.en)}</h1><p>${ch.ko}, ${md(ws)} ~ ${md(addDays(ws,4))}${ch.gr?`. 문법: ${esc(ch.gr)}`:''}</p>`}</div>
       <button class="icon-btn" data-act="wk" data-d="1" ${w>=calWeeks()-1?'disabled':''} aria-label="다음 주">${I.r}</button>
     </div>
@@ -1086,8 +1104,8 @@ function viewJourney(){
     if(st==='miss') return '<span class="fl miss"><i></i></span>'; if(st==='pend') return '<span class="fl pend"><i></i></span>'; return '<span class="fl future"><i></i></span>'; };
   const rows=schedTable().map((r,w)=>{
     const ws=weekStart(w), c=r.n>=1?CHAPTERS[r.n-1]:null;
-    return `<button class="grow ${w===nowW?'now':''} ${c?'':'rest'}" data-act="goto-week" data-w="${w}" aria-label="${w+1}주차 ${c?esc(c.en):'쉬는 주'} 보기">
-      <span class="wlabel"><span class="wn">w${w+1}</span><span class="wt">${c?esc(c.en):'rest week'}</span><span class="wk">${c?`ch.${c.n} ${c.ko}`:'쉬어가는 주'}</span></span>
+    return `<button class="grow ${w===nowW?'now':''} ${c?'':'rest'}" data-act="goto-week" data-w="${w}" aria-label="${w+1}주차 ${c?esc(c.en):(r.by&&r.by.review?'복습 주':'쉬는 주')} 보기">
+      <span class="wlabel"><span class="wn">w${w+1}</span><span class="wt">${c?esc(c.en):(r.by&&r.by.review?'review week':'rest week')}</span><span class="wk">${c?`ch.${c.n} ${c.ko}`:(r.by&&r.by.review?`ch.${r.by.chs.join(', ')} 복습`:'쉬어가는 주')}</span></span>
       ${[1,2,3,4,5].map(k=>{const d=addDays(ws,k-1);return `<span class="plot ${d===t?'today':''}">${fl(dayStatus(d,'juhyun'),'juhyun')}${fl(dayStatus(d,'yena'),'yena')}</span>`;}).join('')}
     </button>`;}).join('');
   const lead = (S.juhyun.done+S.yena.done) ? `둘이 함께 ${S.juhyun.done+S.yena.done}송이를 피웠어요` : "첫 꽃을 기다리고 있어요";
@@ -1167,13 +1185,13 @@ let schedForm=null;
 function mondayOf(d){ return addDays(d,-((dow(d)+6)%7)); }
 function viewSched(){
   const t=today(), thisMon=mondayOf(t<start()?start():t);
-  if(!schedForm){ const cur=chapterOf(thisMon); schedForm={pause:thisMon, resume:addDays(thisMon,7), chapter:cur?cur.n:1}; }
+  if(!schedForm){ const cur=chapterOf(thisMon); const last=adjustments().slice(-1)[0], nxt=schedTable().slice(Math.max(0,weekOf(thisMon))).find(r=>r.n>=1); schedForm={pause:thisMon, resume:addDays(thisMon,7), chapter:cur?cur.n:(nxt?nxt.n:1), cycle:last?!!last.cycle:false}; }
   const F=schedForm;
   const pauseOpts=[-2,-1,0,1,2,3,4].map(k=>addDays(thisMon,k*7)).filter(x=>x>=start());
   const resumeOpts=[0,1,2,3,4,5,6,8].map(k=>addDays(F.pause,k*7));
   if(!resumeOpts.includes(F.resume)) F.resume=resumeOpts[1];
   const rest=Math.round(diffDays(F.resume,F.pause)/7), c=CHAPTERS[F.chapter-1];
-  const finish=addDays(F.resume,(12-F.chapter)*7+4);
+  const left=13-F.chapter, wks=F.cycle?left+Math.floor((left-1)/2):left, finish=addDays(F.resume,(wks-1)*7+4);
   const list=adjustments();
   return `<div class="scrim" data-act="close-modal"><div class="ticket modal" role="dialog" aria-modal="true" aria-label="일정 조정" data-stop><span class="hole"></span>
     <div class="sheet-head"><h2><span class="en">adjust schedule</span><small>일정 조정</small></h2><button class="icon-btn" data-act="close-modal" aria-label="닫기" style="transform:rotate(45deg)">${I.plus}</button></div>
@@ -1184,10 +1202,11 @@ function viewSched(){
         <label>다시 시작할 날<select class="field" data-sf="resume">${resumeOpts.map(x=>`<option value="${x}" ${x===F.resume?'selected':''}>${shortDate(x)}${x===F.pause?' (쉬지 않음)':''}</option>`).join('')}</select></label>
         <label>시작할 챕터<select class="field" data-sf="chapter">${CHAPTERS.map(ch=>`<option value="${ch.n}" ${ch.n===F.chapter?'selected':''}>Ch.${ch.n} ${esc(ch.en)}</option>`).join('')}</select></label>
       </div>
-      <div class="sched-preview">${rest?`${shortDate(F.pause)} 주부터 ${rest}주 쉬고, `:''}<b>${shortDate(F.resume)}</b>부터 <b>Ch.${c.n} ${esc(c.en)}</b>로 시작해요. 마지막 공부일은 <b>${shortDate(finish)}</b>이에요.</div>
+      <button type="button" class="btn btn-soft" data-act="sched-cycle" aria-pressed="${!!F.cycle}" style="justify-content:flex-start;gap:10px;height:auto;padding:12px 14px;text-align:left"><span style="width:18px;height:18px;border-radius:6px;flex:none;display:inline-grid;place-items:center;background:${F.cycle?'var(--rasp)':'transparent'};box-shadow:inset 0 0 0 1.5px ${F.cycle?'var(--rasp)':'var(--stone)'};color:#fff;font-size:12px">${F.cycle?'✓':''}</span><span>2주 공부하고 1주 복습하기<br><small style="color:var(--sub);font-weight:500">두 챕터마다 새 진도 없는 복습 주가 들어가요</small></span></button>
+      <div class="sched-preview">${rest?`${shortDate(F.pause)} 주부터 ${rest}주 쉬고, `:''}<b>${shortDate(F.resume)}</b>부터 <b>Ch.${c.n} ${esc(c.en)}</b>로 시작해요.${F.cycle?' 두 챕터마다 복습 주가 들어가요.':''} 마지막 날은 <b>${shortDate(finish)}</b>이에요.</div>
       <button class="btn btn-me" type="button" data-act="sched-save" style="height:46px">이렇게 조정하기</button>
     </div>
-    ${list.length?`<div style="margin-top:18px;border-top:2px dotted var(--line);padding-top:12px"><div class="note" style="margin-top:0">지금까지 조정한 일정</div><ul class="rows">${list.map(a=>`<li><div class="m"><div class="t">${a.pause<a.resume?`${shortDate(a.pause)} 주부터 쉬고 `:''}${shortDate(a.resume)}부터 Ch.${a.chapter}</div></div><button class="btn btn-sm btn-soft" data-act="sched-del" data-id="${a.id}">되돌리기</button></li>`).join('')}</ul></div>`:''}
+    ${list.length?`<div style="margin-top:18px;border-top:2px dotted var(--line);padding-top:12px"><div class="note" style="margin-top:0">지금까지 조정한 일정</div><ul class="rows">${list.map(a=>`<li><div class="m"><div class="t">${a.pause<a.resume?`${shortDate(a.pause)} 주부터 쉬고 `:''}${shortDate(a.resume)}부터 Ch.${a.chapter}${a.cycle?', 2주 공부 1주 복습':''}</div></div><button class="btn btn-sm btn-soft" data-act="sched-del" data-id="${a.id}">되돌리기</button></li>`).join('')}</ul></div>`:''}
   </div></div>`;
 }
 function viewModal(){
@@ -1256,10 +1275,11 @@ document.addEventListener('click', async ev=>{
     toast(a==='pay'?'저금통에 1만 원이 들어갔어요':'면제로 처리했어요', PCOLOR[b.dataset.p]); return;
   }
   if(a==='open-sched'){ modal='sched'; schedForm=null; anim.view='still'; render(); return; }
+  if(a==='sched-cycle'){ schedForm.cycle=!schedForm.cycle; anim.view='still'; render(); return; }
   if(a==='sched-save'){
     const F=schedForm; if(!F) return;
     const kept=(state.settings.schedule||[]).filter(x=>x.pause<F.pause);
-    kept.push({id:uid(), pause:F.pause, resume:F.resume, chapter:F.chapter});
+    kept.push({id:uid(), pause:F.pause, resume:F.resume, chapter:F.chapter, cycle:!!F.cycle});
     modal=null; anim.view='fade'; viewWeek=null;
     await store.saveMeta({...state.settings, schedule:kept}, state.routines);
     toast(`${shortDate(F.resume)}부터 Ch.${F.chapter}로 다시 시작해요`); return;
